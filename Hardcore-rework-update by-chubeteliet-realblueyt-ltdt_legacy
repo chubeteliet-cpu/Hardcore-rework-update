@@ -1,0 +1,615 @@
+-- === COMBINED LOADER (FINAL, safer entity manager) ===
+-- Paste this into a LocalScript.
+
+-- CONFIG / URLs
+local NOONIES_URL  = "https://raw.githubusercontent.com/rrealblueyt-oss/Hradcore/refs/heads/main/Hradcore" -- replaced Noonies
+local FLASH_URL    = "https://raw.githubusercontent.com/binhlforsaken156-sys/Guiding-flash-light/refs/heads/main/Guiding-flash-light.lua"
+local CEASE_URL    = "https://raw.githubusercontent.com/binhlforsaken156-sys/Cease-entity-hardcore/refs/heads/main/Cease%20entity%20hardcore%20rework"
+local RIPPER_URL   = "https://raw.githubusercontent.com/rrealblueyt-oss/Ripperr/refs/heads/main/Ripperremake.lua"
+local SILENCE_URL  = "https://raw.githubusercontent.com/rrealblueyt-oss/Silence-/refs/heads/main/Silence.lua"
+
+local SANDBOX = false -- enable only if your environment supports setfenv
+
+-- SERVICES & LOCALS
+local Players = game:GetService("Players")
+local LocalPlayer = Players.LocalPlayer
+local player = LocalPlayer
+local RS = game:GetService("ReplicatedStorage")
+local TweenService = game:GetService("TweenService")
+
+math.randomseed(tick() + (os.time and os.time() or 0))
+
+-- =========================
+-- Utilities: fetch + exec + safe
+-- =========================
+local function safeFetchSource(name, url)
+    local ok, src = pcall(function() return game:HttpGet(url, true) end)
+    if not ok or not src or src == "" then
+        warn(("[%s] fetch failed or empty from %s"):format(tostring(name), tostring(url)))
+        return nil
+    end
+    return src
+end
+
+local function safeExecSource(name, src)
+    if not src or src == "" then
+        warn(("[%s] no source to exec"):format(tostring(name)))
+        return false
+    end
+    local ok, err = pcall(function()
+        local fn, loadErr = loadstring(src)
+        if not fn then error("loadstring failed: "..tostring(loadErr)) end
+        if SANDBOX and setfenv then
+            local env = {}
+            setmetatable(env, { __index = _G })
+            setfenv(fn, env)
+            local s,e = pcall(fn)
+            if not s then error(e) end
+        else
+            local s,e = pcall(fn)
+            if not s then error(e) end
+        end
+    end)
+    if not ok then
+        warn(("[%s] exec failed: %s"):format(tostring(name), tostring(err)))
+        return false
+    end
+    return true
+end
+
+local function safe(fn)
+    local ok, err = pcall(fn)
+    if not ok then warn("[safe] error:", tostring(err)) end
+    return ok, err
+end
+
+-- =========================
+-- Loader helpers exposed
+-- =========================
+Loader = Loader or {}
+function Loader.ForceLoadFlash()
+    pcall(function() loadFlashOnce() end)
+end
+function Loader.ForceSpawnCease()
+    task.spawn(function()
+        local src = safeFetchSource("Cease Entity", CEASE_URL)
+        if src then safeExecSource("Cease Entity", src) end
+    end)
+end
+function Loader.ForceSpawnRipper()
+    task.spawn(function()
+        local src = safeFetchSource("Ripper", RIPPER_URL)
+        if src then safeExecSource("Ripper", src) end
+    end)
+end
+function Loader.ForceSpawnSilence()
+    task.spawn(function()
+        local src = safeFetchSource("Silence", SILENCE_URL)
+        if src then safeExecSource("Silence", src) end
+    end)
+end
+
+-- =========================
+-- Preloads (background) - optional, not required but helps latency
+-- =========================
+local PRELOAD = {}
+task.spawn(function() PRELOAD.cease = safeFetchSource("Cease Entity", CEASE_URL) end)
+task.spawn(function() PRELOAD.ripper = safeFetchSource("Ripper", RIPPER_URL) end)
+task.spawn(function() PRELOAD.silence = safeFetchSource("Silence", SILENCE_URL) end)
+
+-- =========================
+-- 1) Load HRADCORE immediately (replaces Noonies)
+-- =========================
+task.spawn(function()
+    local src = safeFetchSource("Hradcore (replacing Noonies)", NOONIES_URL)
+    if src then safeExecSource("Hradcore", src) end
+end)
+
+-- =========================
+-- 2) Guiding Flash: load when passing door 1
+-- =========================
+local loadedFlash = false
+function loadFlashOnce()
+    if loadedFlash then return end
+    loadedFlash = true
+    task.spawn(function()
+        local src = safeFetchSource("Guiding Flash", FLASH_URL)
+        if src then safeExecSource("Guiding Flash", src) end
+    end)
+end
+
+local function tryGuiRoomWatcher_forFlash()
+    local success, main_game = pcall(function()
+        local pg = player:WaitForChild("PlayerGui", 10)
+        if not pg then return nil end
+        local mainui = pg:FindFirstChild("MainUI") or pg:FindFirstChild("Main") or pg:FindFirstChild("InGameUI")
+        if not mainui then return nil end
+        local initiator = mainui:FindFirstChild("Initiator") or mainui
+        local mg = initiator:FindFirstChild("Main_Game") or mainui:FindFirstChild("Main_Game")
+        return mg
+    end)
+    if not success or not main_game then return false end
+
+    local roomVal = main_game:FindFirstChild("Room") or main_game:FindFirstChild("CurrentRoom") or main_game:FindFirstChild("RoomInt")
+    if roomVal and roomVal:IsA("IntValue") then
+        roomVal:GetPropertyChangedSignal("Value"):Connect(function()
+            if roomVal.Value == 1 then loadFlashOnce() end
+        end)
+        if roomVal.Value == 1 then loadFlashOnce() end
+        return true
+    end
+
+    for _, v in ipairs(main_game:GetDescendants()) do
+        if (v:IsA("TextLabel") or v:IsA("TextBox") or v:IsA("TextButton")) then
+            local txt = tostring(v.Text or "")
+            local num = tonumber(txt:match("%d+"))
+            if num then
+                v:GetPropertyChangedSignal("Text"):Connect(function()
+                    local n = tonumber(v.Text:match("%d+"))
+                    if n == 1 then loadFlashOnce() end
+                end)
+                if num == 1 then loadFlashOnce() end
+            end
+        end
+    end
+    return true
+end
+
+local function tryDoorPartWatcher_forFlash()
+    local function connectPart(p)
+        if not p or not p:IsA("BasePart") then return false end
+        p.Touched:Connect(function(hit)
+            if not player or not player.Character then return end
+            local hrp = player.Character:FindFirstChild("HumanoidRootPart") or player.Character:FindFirstChild("Torso") or player.Character:FindFirstChild("UpperTorso")
+            if not hrp then return end
+            if hit == hrp or hit:IsDescendantOf(player.Character) then loadFlashOnce() end
+        end)
+        return true
+    end
+
+    local candidates = {
+        workspace:FindFirstChild("Door1"),
+        workspace:FindFirstChild("door1"),
+        workspace:FindFirstChild("Door_1"),
+        workspace:FindFirstChild("Door 1"),
+    }
+    for _, c in ipairs(candidates) do
+        if connectPart(c) then return true end
+    end
+
+    local mapRoot = workspace:FindFirstChild("Map") or workspace
+    for _, part in ipairs(mapRoot:GetDescendants()) do
+        if part:IsA("BasePart") then
+            local nm = tostring(part.Name):lower()
+            if nm:find("door") and (nm:find("1") or nm:find("_1") or nm:find(" 1")) then
+                connectPart(part)
+                return true
+            end
+        end
+    end
+    return false
+end
+
+task.spawn(function()
+    pcall(function()
+        tryGuiRoomWatcher_forFlash()
+        tryDoorPartWatcher_forFlash()
+        -- fallback: if already in room 1
+        pcall(function()
+            local pg = player:FindFirstChild("PlayerGui")
+            if not pg then return end
+            local mainui = pg:FindFirstChild("MainUI") or pg:FindFirstChild("Main")
+            local mg = nil
+            if mainui then mg = (mainui:FindFirstChild("Initiator") and mainui.Initiator:FindFirstChild("Main_Game")) or mainui:FindFirstChild("Main_Game") end
+            if mg then
+                local rv = mg:FindFirstChild("Room")
+                if rv and rv:IsA("IntValue") and rv.Value == 1 then loadFlashOnce() end
+            end
+        end)
+    end)
+end)
+
+-- =========================
+-- 3) Caption watcher (initial caption text + room2 caption)
+-- =========================
+task.spawn(function()
+    local function getMainGameModule()
+        pcall(function() LocalPlayer:WaitForChild("PlayerGui", 10) end)
+        local pg = LocalPlayer:FindFirstChild("PlayerGui")
+        if not pg then return nil end
+        local mainui = pg:FindFirstChild("MainUI") or pg:FindFirstChild("Main") or pg:FindFirstChild("InGameUI")
+        if not mainui then return nil end
+        local initiator = mainui:FindFirstChild("Initiator") or mainui
+        local mg = initiator:FindFirstChild("Main_Game") or mainui:FindFirstChild("Main_Game")
+        if not mg then return nil end
+
+        if mg:IsA("ModuleScript") then
+            local ok2, mod = pcall(require, mg)
+            if ok2 and type(mod) == "table" then return mod end
+        end
+        if type(mg) == "table" and type(mg.caption) == "function" then return mg end
+
+        for _, desc in ipairs(mainui:GetDescendants()) do
+            if desc:IsA("ModuleScript") and desc.Name:lower():find("main_game") then
+                local ok3, mod3 = pcall(require, desc)
+                if ok3 and type(mod3) == "table" and type(mod3.caption) == "function" then return mod3 end
+            end
+        end
+        return nil
+    end
+
+    local MainGame = getMainGameModule()
+    if MainGame and type(MainGame.caption) == "function" then
+        pcall(function() MainGame.caption("script by chú bé tê liệt,realblueyt and LTDT_legacy", true) end)
+        task.wait(3)
+        -- watch CurrentRooms for room 2 caption
+        local cr = workspace:FindFirstChild("CurrentRooms") or workspace:FindFirstChild("Current_RoomS") or workspace:FindFirstChild("Rooms")
+        if cr and cr:IsA("Folder") then
+            cr.ChildAdded:Connect(function(room)
+                local roomNum = tonumber(room.Name)
+                if roomNum == 2 then
+                    task.wait(0.2)
+                    pcall(function() MainGame.caption("good luck! 🗿👍", true) end)
+                    task.wait(3)
+                end
+            end)
+        else
+            pcall(function()
+                local found = workspace:FindFirstChild("CurrentRooms") or workspace:FindFirstChild("Current_Rooms")
+                if not found then found = workspace:WaitForChild("CurrentRooms", 10) or workspace:WaitForChild("Current_Rooms", 10) end
+                if found and found:IsA("Folder") then
+                    found.ChildAdded:Connect(function(room)
+                        local roomNum = tonumber(room.Name)
+                        if roomNum == 2 then
+                            task.wait(0.2)
+                            pcall(function() MainGame.caption("good luck! 🗿👍", true) end)
+                            task.wait(3)
+                        end
+                    end)
+                end
+            end)
+        end
+    else
+        warn("[CaptionWatcher] Main_Game module or caption() not found.")
+    end
+end)
+
+-- =========================
+-- 4) SHOW FULL-SCREEN IMAGE ON ENTERING ROOM 2 (Tween)
+-- =========================
+task.spawn(function()
+    if not pcall(function() RS:WaitForChild("GameData", 10) end) then
+        warn("[RoomImage] ReplicatedStorage.GameData not found")
+        return
+    end
+    local GD = RS.GameData
+    if not pcall(function() GD:WaitForChild("LatestRoom", 10) end) then
+        warn("[RoomImage] GameData.LatestRoom not found")
+        return
+    end
+    local LatestRoom = GD.LatestRoom
+
+    local IMAGE_ID = "rbxassetid://99169418814712"
+    local GUI_NAME = "FullScreenImage_OD_ROOM2"
+    local debounce = false
+
+    local function showFullScreenImage()
+        if debounce then return end
+        debounce = true
+        local ok, pg = pcall(function() return LocalPlayer:WaitForChild("PlayerGui", 5) end)
+        if not ok or not pg then
+            warn("[RoomImage] PlayerGui not ready")
+            debounce = false
+            return
+        end
+
+        local existing = pg:FindFirstChild(GUI_NAME)
+        if existing then existing:Destroy() end
+
+        local gui = Instance.new("ScreenGui")
+        gui.Name = GUI_NAME
+        gui.ResetOnSpawn = false
+        gui.Parent = pg
+
+        local img = Instance.new("ImageLabel")
+        img.Parent = gui
+        img.Size = UDim2.new(1,0,1,0)
+        img.Position = UDim2.new(0,0,0,0)
+        img.BackgroundTransparency = 1
+        img.ImageTransparency = 1
+        img.Image = IMAGE_ID
+        img.ScaleType = Enum.ScaleType.Stretch
+
+        local fadeIn = TweenService:Create(img, TweenInfo.new(1), {ImageTransparency = 0})
+        fadeIn:Play()
+        fadeIn.Completed:Wait()
+
+        task.wait(3) -- display duration
+
+        local fadeOut = TweenService:Create(img, TweenInfo.new(1), {ImageTransparency = 1})
+        fadeOut:Play()
+        fadeOut.Completed:Wait()
+
+        if gui and gui.Parent then gui:Destroy() end
+        task.delay(1, function() debounce = false end)
+    end
+
+    local function resolveRoomNumber()
+        local success, val = pcall(function()
+            if LatestRoom.Value ~= nil then return LatestRoom.Value end
+            return LatestRoom.Name
+        end)
+        if not success then return nil end
+        return tonumber(val) or tonumber(tostring(val)) or nil
+    end
+
+    local function onRoomChanged()
+        local rn = resolveRoomNumber()
+        if rn == 2 then
+            task.spawn(function() pcall(showFullScreenImage) end)
+        end
+    end
+
+    if LatestRoom.GetPropertyChangedSignal then
+        LatestRoom:GetPropertyChangedSignal("Value"):Connect(onRoomChanged)
+    else
+        LatestRoom.Changed:Connect(onRoomChanged)
+    end
+
+    pcall(onRoomChanged)
+end)
+
+-- =========================
+-- SAFE ENTITY MANAGER: Cease / Ripper / Silence (single central manager)
+-- =========================
+do
+    local CONFIG = {
+        cease = {
+            url = CEASE_URL,
+            chance_percent = 5,        -- 5% chance per room-change
+            cooldown = 120,            -- seconds cooldown after successful spawn
+            max_per_session = 1,       -- max times Cease can spawn in whole session
+        },
+        ripper = {
+            url = RIPPER_URL,
+            roll_max = 12,             -- roll 1..roll_max, spawn if == 1 (~8.3%)
+            cooldown = 180,
+            max_per_session = 1,
+        },
+        silence = {
+            url = SILENCE_URL,
+            roll_max = 10,             -- spawn ~1/10
+            cooldown = 180,
+            max_per_session = 1,
+        },
+        global_min_room_for_entities = 1, -- require room number >= this to allow spawn (you can raise)
+    }
+
+    local state = {
+        lastSpawnTime = { cease = 0, ripper = 0, silence = 0 },
+        spawnedCount = { cease = 0, ripper = 0, silence = 0 },
+        onCooldown = { cease = false, ripper = false, silence = false },
+    }
+
+    local function canAttempt(entityName)
+        local cfg = CONFIG[entityName]
+        if not cfg then return false end
+        if state.spawnedCount[entityName] >= cfg.max_per_session then
+            return false
+        end
+        if state.onCooldown[entityName] then return false end
+        if tick() - state.lastSpawnTime[entityName] < cfg.cooldown then
+            state.onCooldown[entityName] = true
+            task.delay(cfg.cooldown - (tick() - state.lastSpawnTime[entityName]), function()
+                state.onCooldown[entityName] = false
+            end)
+            return false
+        end
+        return true
+    end
+
+    local function recordSpawn(entityName)
+        state.lastSpawnTime[entityName] = tick()
+        state.spawnedCount[entityName] = (state.spawnedCount[entityName] or 0) + 1
+        state.onCooldown[entityName] = true
+        task.delay(CONFIG[entityName].cooldown, function() state.onCooldown[entityName] = false end)
+    end
+
+    local function execEntityFromURL(name, url)
+        local src = nil
+        -- prefer preload if available
+        src = (name == "Cease Entity" and PRELOAD.cease) or (name == "Ripper" and PRELOAD.ripper) or (name == "Silence" and PRELOAD.silence)
+        if not src then
+            src = safeFetchSource(name, url)
+        end
+        if not src then
+            warn(("[%s-Spawner] fetch failed"):format(name))
+            return false
+        end
+        local okexec = safeExecSource(name, src)
+        return okexec
+    end
+
+    local function trySpawnCease(rn)
+        if not canAttempt("cease") then return end
+        if not rn or rn < CONFIG.global_min_room_for_entities then return end
+        if math.random(1,100) > CONFIG.cease.chance_percent then return end
+        task.spawn(function()
+            local ok = execEntityFromURL("Cease Entity", CONFIG.cease.url)
+            if ok then recordSpawn("cease") end
+        end)
+    end
+
+    local function trySpawnRipper(rn)
+        if not canAttempt("ripper") then return end
+        if not rn or rn < CONFIG.global_min_room_for_entities then return end
+        if math.random(1, CONFIG.ripper.roll_max) ~= 1 then return end
+        task.spawn(function()
+            local ok = execEntityFromURL("Ripper", CONFIG.ripper.url)
+            if ok then recordSpawn("ripper") end
+        end)
+    end
+
+    local function trySpawnSilence(rn)
+        if not canAttempt("silence") then return end
+        if not rn or rn < CONFIG.global_min_room_for_entities then return end
+        if math.random(1, CONFIG.silence.roll_max) ~= 1 then return end
+        task.spawn(function()
+            local ok = execEntityFromURL("Silence", CONFIG.silence.url)
+            if ok then recordSpawn("silence") end
+        end)
+    end
+
+    -- Central watcher
+    task.spawn(function()
+        if not pcall(function() RS:WaitForChild("GameData", 10) end) then
+            warn("[EntityManager] ReplicatedStorage.GameData not found") return
+        end
+        local GD = RS.GameData
+        if not pcall(function() GD:WaitForChild("LatestRoom", 10) end) then
+            warn("[EntityManager] GameData.LatestRoom not found") return
+        end
+        local LatestRoom = GD.LatestRoom
+
+        local function resolveRoomNumber()
+            local ok, val = pcall(function()
+                if LatestRoom.Value ~= nil then return LatestRoom.Value end
+                return LatestRoom.Name
+            end)
+            if not ok then return nil end
+            return tonumber(val) or nil
+        end
+
+        local function onRoomChanged()
+            local rn = resolveRoomNumber()
+            if not rn then return end
+            -- Priority order (can be changed): Cease -> Silence -> Ripper
+            trySpawnCease(rn)
+            trySpawnSilence(rn)
+            trySpawnRipper(rn)
+        end
+
+        if LatestRoom.GetPropertyChangedSignal then
+            LatestRoom:GetPropertyChangedSignal("Value"):Connect(onRoomChanged)
+        else
+            LatestRoom.Changed:Connect(onRoomChanged)
+        end
+
+        pcall(onRoomChanged)
+    end)
+
+    -- debug utilities
+    Loader = Loader or {}
+    function Loader.Debug_SetEntityConfig(entityName, params)
+        if CONFIG[entityName] then
+            for k,v in pairs(params) do CONFIG[entityName][k] = v end
+        end
+    end
+    function Loader.Debug_GetState()
+        return { cfg = CONFIG, state = state }
+    end
+end
+-- =========================
+-- 7) SHOW LOGO & ADJUST LIGHTING WHEN ENTERING ROOM 51
+-- =========================
+task.spawn(function()
+    if not pcall(function() RS:WaitForChild("GameData", 10) end) then
+        warn("[Room51] ReplicatedStorage.GameData not found")
+        return
+    end
+    local GD = RS.GameData
+    if not pcall(function() GD:WaitForChild("LatestRoom", 10) end) then
+        warn("[Room51] GameData.LatestRoom not found")
+        return
+    end
+    local LatestRoom = GD.LatestRoom
+
+    local GUI_NAME = "LogoGui_OD_ROOM51"
+    local IMAGE_ID = "rbxassetid://121459142161741"
+    local triggered = false
+
+    local function showLogoAndAdjustLighting()
+        if triggered then return end
+        triggered = true
+
+        local ok, pg = pcall(function() return LocalPlayer:WaitForChild("PlayerGui", 5) end)
+        if not ok or not pg then
+            warn("[Room51] PlayerGui not ready")
+            triggered = false
+            return
+        end
+
+        local existing = pg:FindFirstChild(GUI_NAME)
+        if existing then existing:Destroy() end
+
+        local gui = Instance.new("ScreenGui")
+        gui.Name = GUI_NAME
+        gui.ResetOnSpawn = false
+        gui.Parent = pg
+
+        local img = Instance.new("ImageLabel")
+        img.Size = UDim2.new(0.4,0,0.4,0)
+        img.Position = UDim2.new(0.3,0,0.3,0)
+        img.BackgroundTransparency = 1
+        img.Image = IMAGE_ID
+        img.Parent = gui
+
+        -- show for 7 seconds
+        task.wait(7)
+
+        if gui and gui.Parent then gui:Destroy() end
+
+        -- adjust Lighting (client-side)
+        pcall(function()
+            local lighting = game:GetService("Lighting")
+            lighting.FogStart = 0
+            lighting.FogEnd = 60
+            lighting.FogColor = Color3.fromRGB(0,0,0)
+            lighting.Brightness = 0
+            lighting.ExposureCompensation = -1
+        end)
+
+        task.delay(1, function() triggered = false end)
+    end
+
+    local function resolveRoomNumber()
+        local success, val = pcall(function()
+            if LatestRoom.Value ~= nil then return LatestRoom.Value end
+            return LatestRoom.Name
+        end)
+        if not success then return nil end
+        return tonumber(val) or tonumber(tostring(val)) or nil
+    end
+
+    local function onRoomChanged()
+        local rn = resolveRoomNumber()
+        if rn == 51 then
+            task.spawn(function() pcall(showLogoAndAdjustLighting) end)
+        end
+    end
+
+    if LatestRoom.GetPropertyChangedSignal then
+        LatestRoom:GetPropertyChangedSignal("Value"):Connect(onRoomChanged)
+    else
+        LatestRoom.Changed:Connect(onRoomChanged)
+    end
+
+    pcall(onRoomChanged)
+end)
+
+-- =========================
+-- 8) PLAYER STATS (safe) - set WalkSpeed and JumpPower periodically
+-- =========================
+task.spawn(function()
+    while task.wait(1) do
+        safe(function()
+            local h = LocalPlayer and LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+            if h then
+                h.WalkSpeed = 20
+                h.JumpPower = 38
+            end
+        end)
+    end
+end)
+
+-- END OF FILE
